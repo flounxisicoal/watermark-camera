@@ -1,10 +1,15 @@
 {
   "apiType": "stageMode",
   "buildOption": {
+    "resOptions": {
+      "copyCodeResource": {
+        "enable": false
+      }
+    }
   },
   "buildOptionSet": [
     {
-      "name": "debug",
+      "name": "release",
       "arkOptions": {
         "obfuscation": {
           "ruleOptions": {
@@ -15,14 +20,14 @@
           }
         }
       }
-    }
+    },
   ],
   "targets": [
     {
       "name": "default"
     },
     {
-      "name": "ohosTest"
+      "name": "ohosTest",
     }
   ]
 }
