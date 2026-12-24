@@ -54,7 +54,7 @@ function writeJpegFileSync(filePath: string, buffer: ArrayBuffer): string {
 async function renderWatermarkedFile(filesDir: string, jpegBuffer: ArrayBuffer,
   watermarkText: string, timestampText: string, deviceText: string, locationText: string,
   fileName: string,
-  positionIdx: number, sizeScale: number, styleIdx: number, opacity: number): Promise<string> {
+  posX: number, posY: number, sizeScale: number, styleIdx: number, opacity: number): Promise<string> {
   const imageSource: image.ImageSource = image.createImageSource(jpegBuffer);
   const pixelMap: image.PixelMap = await imageSource.createPixelMap();
   const info: image.ImageInfo = await pixelMap.getImageInfo();
@@ -116,27 +116,13 @@ async function renderWatermarkedFile(filesDir: string, jpegBuffer: ArrayBuffer,
     const boxWidth: number = textWidth + (boxPadX + accentBar) * 2;
     const boxHeight: number = textHeight + boxPadY * 2;
 
-    const safePosition: number = Math.min(Math.max(positionIdx, 0), 8);
-    const col: number = safePosition % 3;
-    const rowIdx: number = Math.floor(safePosition / 3);
-    let boxX: number = margin;
-    if (col === 1) {
-      boxX = Math.round((imgWidth - boxWidth) / 2);
-    } else if (col === 2) {
-      boxX = imgWidth - boxWidth - margin;
-    }
-    let boxY: number = margin;
-    if (rowIdx === 1) {
-      boxY = Math.round((imgHeight - boxHeight) / 2);
-    } else if (rowIdx === 2) {
-      boxY = imgHeight - boxHeight - margin;
-    }
-    if (boxX < margin) {
-      boxX = margin;
-    }
-    if (boxY < margin) {
-      boxY = margin;
-    }
+    // 无极定位：posX / posY 为 0~1 的归一化坐标，表示水印在「留白安全区」内的相对位置
+    const safeX: number = Math.min(Math.max(posX, 0), 1);
+    const safeY: number = Math.min(Math.max(posY, 0), 1);
+    const freeW: number = Math.max(0, imgWidth - boxWidth - margin * 2);
+    const freeH: number = Math.max(0, imgHeight - boxHeight - margin * 2);
+    const boxX: number = Math.round(margin + safeX * freeW);
+    const boxY: number = Math.round(margin + safeY * freeH);
 
     const radius: number = Math.round(fontSize * (style === 5 ? 0.18 : 0.4));
     if (boxed) {
@@ -250,7 +236,7 @@ async function renderWatermarkedFile(filesDir: string, jpegBuffer: ArrayBuffer,
 @Concurrent
 async function processPhotoTask(filesDir: string, jpegBuffer: ArrayBuffer, hasMarked: boolean,
   watermarkText: string, timestampText: string, deviceText: string, locationText: string, stamp: number,
-  positionIdx: number, sizeScale: number, styleIdx: number, opacity: number): Promise<Array<string>> {
+  posX: number, posY: number, sizeScale: number, styleIdx: number, opacity: number): Promise<Array<string>> {
   const originalDir: string = `${filesDir}/photos/original`;
   const markedDir: string = `${filesDir}/photos/marked`;
   try {
@@ -337,27 +323,13 @@ async function processPhotoTask(filesDir: string, jpegBuffer: ArrayBuffer, hasMa
       const boxWidth: number = textWidth + (boxPadX + accentBar) * 2;
       const boxHeight: number = textHeight + boxPadY * 2;
 
-      const safePosition: number = Math.min(Math.max(positionIdx, 0), 8);
-      const col: number = safePosition % 3;
-      const rowIdx: number = Math.floor(safePosition / 3);
-      let boxX: number = margin;
-      if (col === 1) {
-        boxX = Math.round((imgWidth - boxWidth) / 2);
-      } else if (col === 2) {
-        boxX = imgWidth - boxWidth - margin;
-      }
-      let boxY: number = margin;
-      if (rowIdx === 1) {
-        boxY = Math.round((imgHeight - boxHeight) / 2);
-      } else if (rowIdx === 2) {
-        boxY = imgHeight - boxHeight - margin;
-      }
-      if (boxX < margin) {
-        boxX = margin;
-      }
-      if (boxY < margin) {
-        boxY = margin;
-      }
+      // 无极定位：posX / posY 为 0~1 的归一化坐标，表示水印在「留白安全区」内的相对位置
+      const safeX: number = Math.min(Math.max(posX, 0), 1);
+      const safeY: number = Math.min(Math.max(posY, 0), 1);
+      const freeW: number = Math.max(0, imgWidth - boxWidth - margin * 2);
+      const freeH: number = Math.max(0, imgHeight - boxHeight - margin * 2);
+      const boxX: number = Math.round(margin + safeX * freeW);
+      const boxY: number = Math.round(margin + safeY * freeH);
 
       const radius: number = Math.round(fontSize * (style === 5 ? 0.18 : 0.4));
       if (boxed) {
@@ -477,7 +449,7 @@ async function processPhotoTask(filesDir: string, jpegBuffer: ArrayBuffer, hasMa
 export class PhotoProcessor {
   static async processPhoto(context: common.UIAbilityContext, jpegBuffer: ArrayBuffer,
     watermarkText: string, timestampText: string, deviceText: string, locationText: string, stamp: number,
-    positionIdx: number, sizeScale: number, styleIdx: number, opacity: number): Promise<ProcessedPhotoPaths> {
+    posX: number, posY: number, sizeScale: number, styleIdx: number, opacity: number): Promise<ProcessedPhotoPaths> {
     const filesDir: string = context.filesDir;
     const hasMarked: boolean = watermarkText.length > 0 || timestampText.length > 0 ||
       deviceText.length > 0 || locationText.length > 0;
@@ -486,7 +458,7 @@ export class PhotoProcessor {
       // 因此传入副本，保留原始 buffer 供回退使用。
       const poolBuffer: ArrayBuffer = jpegBuffer.slice(0);
       const task: taskpool.Task = new taskpool.Task(processPhotoTask, filesDir, poolBuffer,
-        hasMarked, watermarkText, timestampText, deviceText, locationText, stamp, positionIdx, sizeScale,
+        hasMarked, watermarkText, timestampText, deviceText, locationText, stamp, posX, posY, sizeScale,
         styleIdx, opacity);
       const paths: Array<string> = await taskpool.execute(task) as Array<string>;
       const result: ProcessedPhotoPaths = {
@@ -508,7 +480,7 @@ export class PhotoProcessor {
       if (hasMarked) {
         try {
           markedPath = await renderWatermarkedFile(markedDir, jpegBuffer, watermarkText, timestampText,
-            deviceText, locationText, `${stamp}_marked.jpg`, positionIdx, sizeScale, styleIdx, opacity);
+            deviceText, locationText, `${stamp}_marked.jpg`, posX, posY, sizeScale, styleIdx, opacity);
         } catch (innerError) {
           hilog.error(DOMAIN, TAG, `render watermark failed: ${(innerError as BusinessError).message}`);
         }

@@ -22,8 +22,16 @@ import {
 const DOMAIN: number = 0x0000;
 const TAG: string = 'WcIndexPage';
 
-const WM_SIZE_SCALES: number[] = [0.035, 0.05, 0.07];
-const WM_SIZE_LABELS: string[] = ['小', '中', '大'];
+/** 水印字号相对画面短边的比例范围（无量纲，0.025 ~ 0.10） */
+const WM_FONT_MIN: number = 0.025;
+const WM_FONT_MAX: number = 0.10;
+/** 水印字号滑杆的中间值（0~100） */
+const WM_FONT_SLIDER_MAX: number = 100;
+/** 水印位置：在「留白安全区」内滑杆取的相对位置（0~1） */
+const WM_POS_MIN: number = 0.0;
+const WM_POS_MAX: number = 1.0;
+/** 画布内水印安全区（预览层）内边距 */
+const WM_CANVAS_PADDING: number = 12;
 const WM_STYLE_LABELS: Array<string> = WATERMARK_STYLE_NAMES;
 const WM_OPACITY_STEPS: number[] = [0.6, 0.75, 0.9, 1.0];
 const WM_OPACITY_LABELS: string[] = ['淡', '中', '浓', '实'];
@@ -36,12 +44,6 @@ const PREF_KEY_PASSWORD: string = 'timestamp_password';
 const PREF_KEY_LOCKED_TEXT: string = 'locked_timestamp';
 /** 自定义时间戳合法格式：YYYY-MM-DD HH:mm:ss */
 const TIMESTAMP_PATTERN: RegExp = new RegExp('^(\\d{4})-(\\d{2})-(\\d{2}) (\\d{2}):(\\d{2}):(\\d{2})$');
-const WM_PREVIEW_ALIGNMENTS: Alignment[] = [
-  Alignment.TopStart, Alignment.Top, Alignment.TopEnd,
-  Alignment.Start, Alignment.Center, Alignment.End,
-  Alignment.BottomStart, Alignment.Bottom, Alignment.BottomEnd
-];
-
 function pad2(num: number): string {
   return num < 10 ? `0${num}` : `${num}`;
 }
@@ -79,12 +81,20 @@ struct Index {
   @State sheetKind: number = 0;
   @State stylePanelVisible: boolean = false;
   @State restorePanelVisible: boolean = false;
-  @State wmPosition: number = 8;
-  @State wmSizeIdx: number = 1;
+  /** 水印归一化位置（0~1，在留白安全区内无极定位） */
+  @State wmPosX: number = WM_POS_MAX;
+  @State wmPosY: number = WM_POS_MAX;
+  /** 水印字号相对画面短边的比例（0.025~0.10 连续可调） */
+  @State wmFontScale: number = 0.05;
   @State wmStyleIdx: number = 0;
   @State wmOpacityIdx: number = 2;
   @State previewTimeText: string = '';
   @State previewWidthVp: number = 360;
+  /** 水印预览层的实际尺寸与水印块尺寸（vp），用于把归一化坐标换算成像素位置 */
+  @State wmLayerW: number = 0;
+  @State wmLayerH: number = 0;
+  @State wmBlockW: number = 0;
+  @State wmBlockH: number = 0;
   @State autoSave: boolean = true;
   @State sysCamera: boolean = false;
   @State sysWatermark: boolean = false;
@@ -263,6 +273,120 @@ struct Index {
     }
   }
 
+  /** 水印字号（vp）：与成片一致的「画面短边 × 字号比例」 */
+  private wmFontVp(): number {
+    return this.previewWidthVp * this.wmFontScale;
+  }
+
+  /** 水印安全留白（vp），对应成片里的 fontSize * 0.9 */
+  private wmMarginVp(): number {
+    return this.wmFontVp() * 0.9;
+  }
+
+  /** 水印预览层中可自由移动的栅格宽度（vp） */
+  private wmFreeW(): number {
+    return Math.max(0, this.wmLayerW - this.wmBlockW - this.wmMarginVp() * 2);
+  }
+
+  /** 水印预览层中可自由移动的栅格高度（vp） */
+  private wmFreeH(): number {
+    const safeTop: number = this.topSafePadding + 96;
+    const safeBottom: number = this.bottomSafePadding + 200;
+    const usable: number = Math.max(0, this.wmLayerH - safeTop - safeBottom);
+    return Math.max(0, usable - this.wmBlockH - this.wmMarginVp() * 2);
+  }
+
+  /** 水印块左上角 X（vp），与成片使用同一套归一化坐标 */
+  private wmLeftVp(): number {
+    return this.wmMarginVp() + this.wmPosX * this.wmFreeW();
+  }
+
+  /** 水印块左上角 Y（vp） */
+  private wmTopVp(): number {
+    return this.topSafePadding + 96 + this.wmMarginVp() + this.wmPosY * this.wmFreeH();
+  }
+
+  private fontScaleToSlider(scale: number): number {
+    return (scale - WM_FONT_MIN) / (WM_FONT_MAX - WM_FONT_MIN) * WM_FONT_SLIDER_MAX;
+  }
+
+  private sliderToFontScale(value: number): number {
+    const ratio: number = Math.min(Math.max(value, 0), WM_FONT_SLIDER_MAX) / WM_FONT_SLIDER_MAX;
+    return WM_FONT_MIN + ratio * (WM_FONT_MAX - WM_FONT_MIN);
+  }
+
+  /** 水印预览层：与成片一致的字号、留白与归一化定位 */
+  @Builder
+  watermarkPreviewLayer() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Column({ space: 4 }) {
+        if (this.addTimestamp) {
+          Text(this.previewTimeText)
+            .fontSize(this.wmFontVp())
+            .fontColor(this.wmStyleIdx === 4 ? '#111111' : 'rgba(255, 255, 255, 0.92)')
+            .backgroundColor(this.wmStyleIdx >= 3 ? 'rgba(0, 0, 0, 0.35)' : Color.Transparent)
+            .padding(this.wmStyleIdx >= 3 ? { left: 6, right: 6, top: 3, bottom: 3 } : 0)
+            .borderRadius(this.wmStyleIdx === 4 ? 4 : 8)
+            .textShadow({
+              radius: 2,
+              color: 'rgba(0, 0, 0, 0.6)',
+              offsetX: 1,
+              offsetY: 1
+            })
+        }
+        if (this.addWatermark && this.watermarkInput.trim().length > 0) {
+          Text(this.watermarkInput.trim())
+            .fontSize(this.wmFontVp())
+            .fontColor(this.wmStyleIdx === 4 ? '#111111' : 'rgba(255, 255, 255, 0.92)')
+            .backgroundColor(this.wmStyleIdx >= 3 ? 'rgba(0, 0, 0, 0.35)' : Color.Transparent)
+            .padding(this.wmStyleIdx >= 3 ? { left: 6, right: 6, top: 3, bottom: 3 } : 0)
+            .borderRadius(this.wmStyleIdx === 4 ? 4 : 8)
+            .textShadow({
+              radius: 2,
+              color: 'rgba(0, 0, 0, 0.6)',
+              offsetX: 1,
+              offsetY: 1
+            })
+        }
+        if (this.sysWatermark && !this.sysCamera) {
+          Text(this.deviceTextCache)
+            .fontSize(this.wmFontVp() * 0.68)
+            .fontColor(this.wmStyleIdx === 4 ? 'rgba(0, 0, 0, 0.62)' : 'rgba(255, 255, 255, 0.86)')
+            .textShadow({
+              radius: 2,
+              color: 'rgba(0, 0, 0, 0.6)',
+              offsetX: 1,
+              offsetY: 1
+            })
+        }
+        if (this.locationOn && this.locationText.length > 0) {
+          Text(this.locationText)
+            .fontSize(this.wmFontVp() * 0.68)
+            .fontColor(this.wmStyleIdx === 4 ? 'rgba(0, 0, 0, 0.62)' : 'rgba(255, 255, 255, 0.86)')
+            .textShadow({
+              radius: 2,
+              color: 'rgba(0, 0, 0, 0.6)',
+              offsetX: 1,
+              offsetY: 1
+            })
+        }
+      }
+      .alignItems(HorizontalAlign.Start)
+      .onAreaChange((_oldArea: Area, newArea: Area) => {
+        this.wmBlockW = Number(newArea.width);
+        this.wmBlockH = Number(newArea.height);
+      })
+      .position({ x: this.wmLeftVp(), y: this.wmTopVp() })
+    }
+    .width('100%')
+    .height('100%')
+    .onAreaChange((_oldArea: Area, newArea: Area) => {
+      this.wmLayerW = Number(newArea.width);
+      this.wmLayerH = Number(newArea.height);
+    })
+    .hitTestBehavior(HitTestMode.None)
+  }
+
   private async requestCameraPermission(): Promise<void> {
     try {
       const atManager: abilityAccessCtrl.AtManager = abilityAccessCtrl.createAtManager();
@@ -369,8 +493,8 @@ struct Index {
       const deviceText: string = this.sysWatermark && !this.sysCamera ? this.deviceTextCache : '';
       const placeText: string = this.locationOn ? this.locationText : '';
       const outcome: ProcessedPhotoPaths = await PhotoProcessor.processPhoto(context, jpegBuffer,
-        watermarkText, timestampText, deviceText, placeText, stamp, this.wmPosition,
-        WM_SIZE_SCALES[this.wmSizeIdx], this.wmStyleIdx, WM_OPACITY_STEPS[this.wmOpacityIdx]);
+        watermarkText, timestampText, deviceText, placeText, stamp, this.wmPosX, this.wmPosY,
+        this.wmFontScale, this.wmStyleIdx, WM_OPACITY_STEPS[this.wmOpacityIdx]);
       this.originalPath = outcome.originalPath;
       this.markedPath = outcome.markedPath;
 
@@ -888,69 +1012,8 @@ struct Index {
 
       if (this.addTimestamp || (this.addWatermark && this.watermarkInput.trim().length > 0) ||
         (this.sysWatermark && !this.sysCamera) || (this.locationOn && this.locationText.length > 0)) {
-        Stack() {
-          Column({ space: 4 }) {
-            if (this.addTimestamp) {
-              Text(this.previewTimeText)
-                .fontSize(this.previewWidthVp * WM_SIZE_SCALES[this.wmSizeIdx])
-                .fontColor(this.wmStyleIdx === 4 ? '#111111' : 'rgba(255, 255, 255, 0.92)')
-                .backgroundColor(this.wmStyleIdx >= 3 ? 'rgba(0, 0, 0, 0.35)' : Color.Transparent)
-                .padding(this.wmStyleIdx >= 3 ? { left: 6, right: 6, top: 3, bottom: 3 } : 0)
-                .borderRadius(this.wmStyleIdx === 4 ? 4 : 8)
-                .textShadow({
-                  radius: 2,
-                  color: 'rgba(0, 0, 0, 0.6)',
-                  offsetX: 1,
-                  offsetY: 1
-                })
-            }
-            if (this.addWatermark && this.watermarkInput.trim().length > 0) {
-              Text(this.watermarkInput.trim())
-                .fontSize(this.previewWidthVp * WM_SIZE_SCALES[this.wmSizeIdx])
-                .fontColor(this.wmStyleIdx === 4 ? '#111111' : 'rgba(255, 255, 255, 0.92)')
-                .backgroundColor(this.wmStyleIdx >= 3 ? 'rgba(0, 0, 0, 0.35)' : Color.Transparent)
-                .padding(this.wmStyleIdx >= 3 ? { left: 6, right: 6, top: 3, bottom: 3 } : 0)
-                .borderRadius(this.wmStyleIdx === 4 ? 4 : 8)
-                .textShadow({
-                  radius: 2,
-                  color: 'rgba(0, 0, 0, 0.6)',
-                  offsetX: 1,
-                  offsetY: 1
-                })
-            }
-            if (this.sysWatermark && !this.sysCamera) {
-              Text(this.deviceTextCache)
-                .fontSize(this.previewWidthVp * WM_SIZE_SCALES[this.wmSizeIdx] * 0.68)
-                .fontColor(this.wmStyleIdx === 4 ? 'rgba(0, 0, 0, 0.62)' : 'rgba(255, 255, 255, 0.86)')
-                .textShadow({
-                  radius: 2,
-                  color: 'rgba(0, 0, 0, 0.6)',
-                  offsetX: 1,
-                  offsetY: 1
-                })
-            }
-            if (this.locationOn && this.locationText.length > 0) {
-              Text(this.locationText)
-                .fontSize(this.previewWidthVp * WM_SIZE_SCALES[this.wmSizeIdx] * 0.68)
-                .fontColor(this.wmStyleIdx === 4 ? 'rgba(0, 0, 0, 0.62)' : 'rgba(255, 255, 255, 0.86)')
-                .textShadow({
-                  radius: 2,
-                  color: 'rgba(0, 0, 0, 0.6)',
-                  offsetX: 1,
-                  offsetY: 1
-                })
-            }
-          }
-          .margin(this.previewWidthVp * WM_SIZE_SCALES[this.wmSizeIdx] * 0.9)
-        }
-        .alignContent(WM_PREVIEW_ALIGNMENTS[this.wmPosition])
-        .width('100%')
-        .height('100%')
-        .padding({
-          top: this.topSafePadding + 96,
-          bottom: this.bottomSafePadding + 200
-        })
-        .hitTestBehavior(HitTestMode.None)
+        // 水印预览层：与成片使用同一套归一化坐标（留白安全区内无极定位）
+        this.watermarkPreviewLayer()
       }
 
       Column() {
@@ -1492,64 +1555,82 @@ struct Index {
           }, (label: string) => label)
         }
 
-        Text('位置')
-          .fontSize(13)
-          .fontColor('rgba(255, 255, 255, 0.6)')
-          .alignSelf(ItemAlign.Start)
-          .margin({ left: 4 })
-
-        Column({ space: 10 }) {
-          ForEach([0, 1, 2], (rowIdx: number) => {
-            Row({ space: 10 }) {
-              ForEach([0, 1, 2], (colIdx: number) => {
-                Stack() {
-                  Circle()
-                    .width(10)
-                    .height(10)
-                    .fill(this.wmPosition === rowIdx * 3 + colIdx ? Color.Black : Color.Transparent)
-                }
-                .width(48)
-                .height(48)
-                .borderRadius(10)
-                .backgroundColor(this.wmPosition === rowIdx * 3 + colIdx ?
-                  Color.White : 'rgba(255, 255, 255, 0.10)')
-                .border({
-                  width: 1,
-                  color: this.wmPosition === rowIdx * 3 + colIdx ?
-                    Color.White : 'rgba(255, 255, 255, 0.25)'
-                })
-                .onClick(() => {
-                  this.wmPosition = rowIdx * 3 + colIdx;
-                })
-              }, (colIdx: number) => colIdx.toString())
-            }
-          }, (rowIdx: number) => rowIdx.toString())
+        Row() {
+          Text('位置 · 无极调节')
+            .fontSize(13)
+            .fontColor('rgba(255, 255, 255, 0.6)')
+          Blank()
+          Text(`X ${Math.round(this.wmPosX * 100)}%  Y ${Math.round(this.wmPosY * 100)}%`)
+            .fontSize(12)
+            .fontColor('rgba(255, 255, 255, 0.55)')
         }
+        .width('100%')
+        .padding({ left: 4, right: 4 })
 
-        Text('大小')
-          .fontSize(13)
-          .fontColor('rgba(255, 255, 255, 0.6)')
-          .alignSelf(ItemAlign.Start)
-          .margin({ left: 4 })
+        Column({ space: 2 }) {
+          Row({ space: 10 }) {
+            Text('左右')
+              .fontSize(13)
+              .fontColor('rgba(255, 255, 255, 0.75)')
+              .width(32)
+            Slider({ value: this.wmPosX * 100, min: 0, max: 100, step: 0.5, style: SliderStyle.InSet })
+              .onChange((value: number) => {
+                this.wmPosX = value / 100;
+              })
+              .selectedColor(Color.White)
+              .trackColor('rgba(255, 255, 255, 0.22)')
+              .blockColor(Color.White)
+              .trackThickness(4)
+              .layoutWeight(1)
+          }
+          .width('100%')
 
-        Row({ space: 12 }) {
-          ForEach(WM_SIZE_LABELS, (label: string, sizeIdx: number) => {
-            Text(label)
-              .fontSize(15)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.wmSizeIdx === sizeIdx ? Color.Black : Color.White)
-              .padding({ left: 22, right: 22, top: 8, bottom: 8 })
-              .borderRadius(18)
-              .backgroundColor(this.wmSizeIdx === sizeIdx ? Color.White : 'rgba(255, 255, 255, 0.10)')
-              .border({
-                width: 1,
-                color: this.wmSizeIdx === sizeIdx ? Color.White : 'rgba(255, 255, 255, 0.25)'
+          Row({ space: 10 }) {
+            Text('上下')
+              .fontSize(13)
+              .fontColor('rgba(255, 255, 255, 0.75)')
+              .width(32)
+            Slider({ value: this.wmPosY * 100, min: 0, max: 100, step: 0.5, style: SliderStyle.InSet })
+              .onChange((value: number) => {
+                this.wmPosY = value / 100;
               })
-              .onClick(() => {
-                this.wmSizeIdx = sizeIdx;
-              })
-          }, (label: string) => label)
+              .selectedColor(Color.White)
+              .trackColor('rgba(255, 255, 255, 0.22)')
+              .blockColor(Color.White)
+              .trackThickness(4)
+              .layoutWeight(1)
+          }
+          .width('100%')
         }
+        .width('100%')
+
+        Row() {
+          Text('字号 · 无极调节')
+            .fontSize(13)
+            .fontColor('rgba(255, 255, 255, 0.6)')
+          Blank()
+          Text(`${Math.round(this.wmFontScale * 1000) / 10}% 画面短边`)
+            .fontSize(12)
+            .fontColor('rgba(255, 255, 255, 0.55)')
+        }
+        .width('100%')
+        .padding({ left: 4, right: 4 })
+
+        Slider({
+          value: this.fontScaleToSlider(this.wmFontScale),
+          min: 0,
+          max: WM_FONT_SLIDER_MAX,
+          step: 0.5,
+          style: SliderStyle.InSet
+        })
+          .onChange((value: number) => {
+            this.wmFontScale = this.sliderToFontScale(value);
+          })
+          .selectedColor(Color.White)
+          .trackColor('rgba(255, 255, 255, 0.22)')
+          .blockColor(Color.White)
+          .trackThickness(4)
+          .width('100%')
 
         Column({ space: 8 }) {
           Text('自定义时间戳')
