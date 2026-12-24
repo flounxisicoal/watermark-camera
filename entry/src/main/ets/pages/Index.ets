@@ -160,6 +160,31 @@ struct Index {
     }
   }
 
+  /**
+   * 拦截系统返回：包括导航条返回键，以及从屏幕左/右边缘向中间滑动的返回手势。
+   * 有弹层时只关闭最上层，不退出应用；没有弹层时交还系统默认行为（回到桌面/上一个应用）。
+   */
+  onBackPress(): boolean {
+    if (this.passwordDialogVisible) {
+      this.passwordDialogVisible = false;
+      this.dialogPassword = '';
+      this.dialogPasswordConfirm = '';
+      return true;
+    }
+    if (this.sheetVisible) {
+      this.closeSheet();
+      return true;
+    }
+    return false;
+  }
+
+  /** 关闭底部面板（样式 / 还原）并复位蒙层 */
+  private closeSheet(): void {
+    this.sheetVisible = false;
+    this.stylePanelVisible = false;
+    this.restorePanelVisible = false;
+  }
+
   aboutToDisappear(): void {
     if (this.clockTimer >= 0) {
       clearInterval(this.clockTimer);
@@ -1339,9 +1364,7 @@ struct Index {
           .height('100%')
           .backgroundColor('rgba(0, 0, 0, 0.45)')
           .onClick(() => {
-            this.sheetVisible = false;
-            this.stylePanelVisible = false;
-            this.restorePanelVisible = false;
+            this.closeSheet();
           })
       }
 
